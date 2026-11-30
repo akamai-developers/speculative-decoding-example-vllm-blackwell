@@ -368,6 +368,7 @@ elif demo == "Demo 2: Context Scaling":
                 "Input tokens": int(b["prompt_tokens"]),
                 "Base TTFT (s)": round(b["ttft"], 3), "Spec TTFT (s)": round(s["ttft"], 3),
                 "Base TPOT (ms)": round(b["tpot_ms"], 2), "Spec TPOT (ms)": round(s["tpot_ms"], 2),
+                "Decode speedup": f"{b['tpot_ms'] / max(1e-6, s['tpot_ms']):.2f}x",
                 "E2E speedup": f"{b['latency'] / max(1e-6, s['latency']):.2f}x",
                 "Acceptance": f"{s.get('run_rate', 0):.1f}%",
             })
@@ -559,6 +560,7 @@ with metric_col2:
 
         decode_speedup = base_res["tpot_ms"] / max(1e-6, spec_res["tpot_ms"])
         show("TPOT (decode)", f"{spec_res['tpot_ms']:.2f} ms/token")
+        (st.success if decode_speedup >= 1 else st.warning)(f"Decode speedup: {decode_speedup:.2f}×")
 
         e2e_speedup = base_res["latency"] / max(1e-6, spec_res["latency"])
         show("End-to-End Latency", f"{spec_res['latency']:.2f}s")
