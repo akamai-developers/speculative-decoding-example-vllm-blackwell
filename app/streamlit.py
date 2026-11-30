@@ -137,7 +137,7 @@ def build_audit_prompt(target_tokens, seed=42, evidence_fraction=0.70):
     prompt = "\n".join(records) + AUDIT_INSTRUCTION
     return prompt, count_prompt_tokens(prompt), len(records), evidence_fraction
 
-D2_TARGETS = {"1K": 1_000, "8K": 8_000, "16K": 16_000, "24K": 24_000, "32K": 32_000}
+D2_TARGETS = {"1K": 1_000, "16K": 16_000, "32K": 32_000}
 
 @st.cache_data
 def get_d2_prompt(context_label):
@@ -368,7 +368,6 @@ elif demo == "Demo 2: Context Scaling":
                 "Input tokens": int(b["prompt_tokens"]),
                 "Base TTFT (s)": round(b["ttft"], 3), "Spec TTFT (s)": round(s["ttft"], 3),
                 "Base TPOT (ms)": round(b["tpot_ms"], 2), "Spec TPOT (ms)": round(s["tpot_ms"], 2),
-                "Decode speedup": f"{b['tpot_ms'] / max(1e-6, s['tpot_ms']):.2f}x",
                 "E2E speedup": f"{b['latency'] / max(1e-6, s['latency']):.2f}x",
                 "Acceptance": f"{s.get('run_rate', 0):.1f}%",
             })
@@ -544,7 +543,6 @@ with metric_col1:
     if base_res:
         show("TTFT", f"{base_res['ttft']:.3f}s")
         show("TPOT (decode)", f"{base_res['tpot_ms']:.2f} ms/token")
-        show("Decode speed", f"{base_res['decode_tps']:.1f} tok/s")
         show("End-to-End Latency", f"{base_res['latency']:.2f}s")
         st.caption(f"{int(base_res['tokens'])} output tokens · {int(base_res['prompt_tokens']):,} input tokens")
     else:
@@ -561,9 +559,6 @@ with metric_col2:
 
         decode_speedup = base_res["tpot_ms"] / max(1e-6, spec_res["tpot_ms"])
         show("TPOT (decode)", f"{spec_res['tpot_ms']:.2f} ms/token")
-        (st.success if decode_speedup >= 1 else st.warning)(f"Decode speedup: {decode_speedup:.2f}×")
-
-        show("Decode speed", f"{spec_res['decode_tps']:.1f} tok/s")
 
         e2e_speedup = base_res["latency"] / max(1e-6, spec_res["latency"])
         show("End-to-End Latency", f"{spec_res['latency']:.2f}s")
