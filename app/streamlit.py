@@ -289,6 +289,24 @@ def median_result(runs):
             out[k] = statistics.median(vals)
     return out
 
+def run_pair(prompt, max_tokens, temperature, fixed_length, n_repeats,
+             base_slot=None, spec_slot=None, status=None, label=""):
+    """Run baseline then speculative (strictly sequential), n_repeats times; return medians."""
+    base_runs, spec_runs = [], []
+    for i in range(n_repeats):
+        if status is not None:
+            status.update(label=f"{label}Run {i+1}/{n_repeats}: baseline...")
+        base_runs.append(stream_engine(baseline_client, prompt, max_tokens, temperature,
+                                       base_slot, fixed_length=fixed_length))
+        if status is not None:
+            status.update(label=f"{label}Run {i+1}/{n_repeats}: speculative...")
+        spec_runs.append(stream_engine(spec_client, prompt, max_tokens, temperature,
+                                       spec_slot, fixed_length=fixed_length, is_spec=True))
+    return {"base": median_result(base_runs), "spec": median_result(spec_runs)}
+
+def d2_key(tier, max_tokens, fixed_length):
+    return f"D2 · {tier} · out={max_tokens}{' · fixed' if fixed_length else ''}"
+
 # ==============================================================================
 # UI SETUP & ROUTING
 # ==============================================================================
@@ -345,36 +363,16 @@ elif demo == "Demo 2: Context Scaling":
     context_tier = st.radio("Context:", list(D2_TARGETS.keys()), horizontal=True)
 
     prompt, meta = get_d2_prompt(context_tier)
-    active_key = f"D2 · {context_tier} · out={max_tokens}{' · fixed' if fixed_length else ''}"
+    active_key = d2_key(context_tier, max_tokens, fixed_length)
     st.markdown(f"**Actual Input Tokens:** `{meta['estimated_tokens']:,}`")
 
-    with st.expander("Inspect Synthetic Audit Context", expanded=True):
+    with st.expander("Inspect Synthetic Audit Context", expanded=False):
         st.write(f"**Target context:** {meta['target_tokens']:,} tokens")
         st.write(f"**Synthetic records:** {meta['records']:,}")
         st.write(f"**Controlled evidence position:** ~{meta['evidence_position']:.0%}")
         needle_idx = prompt.find(NEEDLE_RECORD)
         evidence_preview = prompt[max(0, needle_idx-250):needle_idx+len(NEEDLE_RECORD)+250] if needle_idx >= 0 else NEEDLE_RECORD
         st.text(prompt[:900] + "\n\n [... VARIED RECORDS OMITTED ...]\n\n" + evidence_preview + "\n\n [... VARIED RECORDS OMITTED ...]\n\n" + AUDIT_INSTRUCTION)
-
-    # Summary across all context tiers run so far
-    d2_rows = []
-    for tier in D2_TARGETS:
-        key = f"D2 · {tier} · out={max_tokens}{' · fixed' if fixed_length else ''}"
-        r = st.session_state.results.get(key)
-        if r and r.get("base") and r.get("spec"):
-            b, s = r["base"], r["spec"]
-            d2_rows.append({
-                "Context": tier,
-                "Input tokens": int(b["prompt_tokens"]),
-                "Base TTFT (s)": round(b["ttft"], 3), "Spec TTFT (s)": round(s["ttft"], 3),
-                "Base TPOT (ms)": round(b["tpot_ms"], 2), "Spec TPOT (ms)": round(s["tpot_ms"], 2),
-                "Decode speedup": f"{b['tpot_ms'] / max(1e-6, s['tpot_ms']):.2f}x",
-                "E2E speedup": f"{b['latency'] / max(1e-6, s['latency']):.2f}x",
-                "Acceptance": f"{s.get('run_rate', 0):.1f}%",
-            })
-    if d2_rows:
-        with st.expander("All context tiers so far", expanded=False):
-            st.table(pd.DataFrame(d2_rows))
 
 else:
     # ==========================================================================
@@ -473,13 +471,20 @@ else:
 
 st.divider()
 
-col_btn1, col_btn2 = st.columns([1, 4])
+IS_D2 = demo == "Demo 2: Context Scaling"
+
+col_btn1, col_btn2, col_btn3 = st.columns([1, 1.4, 3])
 with col_btn1:
     execute_run = st.button("Run Experiment", type="primary")
 with col_btn2:
+    run_all_tiers = IS_D2 and st.button("Run all tiers (1K → 16K → 32K)")
+with col_btn3:
     if st.button("Clear Results"):
         st.session_state.results = {}
         st.rerun()
+
+# Placeholder so the all-tiers comparison sits near the top but is filled after any run finishes.
+d2_panel = st.container() if IS_D2 else None
 
 st.markdown("### MODEL OUTPUTS")
 out_col1, out_col2 = st.columns(2)
@@ -498,21 +503,28 @@ if execute_run:
             warm_up(baseline_client)
             warm_up(spec_client)
 
-        base_runs, spec_runs = [], []
-        for i in range(repeats):
-            # Strictly sequential: the speculative request starts only after the baseline finishes.
-            status.update(label=f"Run {i+1}/{repeats}: baseline...")
-            base_runs.append(stream_engine(baseline_client, prompt, max_tokens, temperature,
-                                           baseline_output_slot, fixed_length=fixed_length))
-            status.update(label=f"Run {i+1}/{repeats}: speculative...")
-            spec_runs.append(stream_engine(spec_client, prompt, max_tokens, temperature,
-                                           spec_output_slot, fixed_length=fixed_length, is_spec=True))
-
-        st.session_state.results[active_key] = {
-            "base": median_result(base_runs),
-            "spec": median_result(spec_runs),
-        }
+        # Strictly sequential: the speculative request starts only after the baseline finishes.
+        st.session_state.results[active_key] = run_pair(
+            prompt, max_tokens, temperature, fixed_length, repeats,
+            baseline_output_slot, spec_output_slot, status=status)
         status.update(label="Done.", state="complete", expanded=False)
+    except Exception as e:
+        status.update(label=f"Inference error: {e}", state="error")
+
+if run_all_tiers:
+    status = st.status("Running all context tiers...", expanded=True)
+    try:
+        if do_warmup:
+            status.write("Warming up both servers...")
+            warm_up(baseline_client)
+            warm_up(spec_client)
+        for tier in D2_TARGETS:
+            tier_prompt, _ = get_d2_prompt(tier)
+            st.session_state.results[d2_key(tier, max_tokens, fixed_length)] = run_pair(
+                tier_prompt, max_tokens, 0.0, fixed_length, repeats,
+                status=status, label=f"{tier} · ")
+            status.write(f"{tier} done.")
+        status.update(label="All tiers done.", state="complete", expanded=False)
     except Exception as e:
         status.update(label=f"Inference error: {e}", state="error")
 
@@ -580,6 +592,121 @@ if spec_res:
         c3.metric("Verification Steps", f"{int(spec_res.get('run_steps', 0)):,}")
         st.caption("Counters are read from the speculative server's /metrics before and after each run. "
                    "Mean acceptance length = 1 + accepted ÷ steps.")
+
+# ==============================================================================
+# DEMO 2: ALL CONTEXT TIERS SIDE BY SIDE
+# ==============================================================================
+
+def _pct_delta(spec_v, base_v):
+    """Spec vs baseline change as a signed % string (for st.metric deltas)."""
+    if not base_v:
+        return None
+    return f"{(spec_v - base_v) / base_v * 100:+.0f}% vs base"
+
+def render_d2_comparison():
+    st.markdown("### Context Scaling: all tiers side by side")
+    st.caption(f"Output tokens = {max_tokens}{' (fixed length)' if fixed_length else ''} · "
+               f"median of up to {repeats} run(s) per server. Green = speculative is better.")
+
+    tier_results = {}
+    for tier in D2_TARGETS:
+        r = st.session_state.results.get(d2_key(tier, max_tokens, fixed_length))
+        if r and r.get("base") and r.get("spec"):
+            tier_results[tier] = r
+
+    # --- One column per tier -------------------------------------------------
+    cols = st.columns(len(D2_TARGETS))
+    for col, tier in zip(cols, D2_TARGETS):
+        with col, st.container(border=True):
+            st.markdown(f"#### {tier}{'  ◀ selected' if tier == context_tier else ''}")
+            r = tier_results.get(tier)
+            if not r:
+                st.caption("Not run yet with these settings.")
+                continue
+            b, s = r["base"], r["spec"]
+            st.caption(f"{int(b['prompt_tokens']):,} input tokens · "
+                       f"{int(s['tokens'])} output tokens")
+
+            st.metric("TTFT (spec)", f"{s['ttft']:.3f}s",
+                      _pct_delta(s["ttft"], b["ttft"]), delta_color="inverse",
+                      help=f"Baseline: {b['ttft']:.3f}s")
+            st.metric("TPOT (spec)", f"{s['tpot_ms']:.2f} ms",
+                      _pct_delta(s["tpot_ms"], b["tpot_ms"]), delta_color="inverse",
+                      help=f"Baseline: {b['tpot_ms']:.2f} ms")
+            st.metric("End-to-end (spec)", f"{s['latency']:.2f}s",
+                      _pct_delta(s["latency"], b["latency"]), delta_color="inverse",
+                      help=f"Baseline: {b['latency']:.2f}s")
+
+            m1, m2 = st.columns(2)
+            m1.metric("Decode speedup", f"{b['tpot_ms'] / max(1e-6, s['tpot_ms']):.2f}×")
+            m2.metric("E2E speedup", f"{b['latency'] / max(1e-6, s['latency']):.2f}×")
+            m3, m4 = st.columns(2)
+            m3.metric("Acceptance", f"{s.get('run_rate', 0):.1f}%")
+            m4.metric("Accept len", f"{s.get('mean_accept_len', 0):.2f}")
+            st.caption(f"Baseline: TTFT {b['ttft']:.3f}s · TPOT {b['tpot_ms']:.2f} ms · "
+                       f"E2E {b['latency']:.2f}s")
+
+    if not tier_results:
+        st.info("Click **Run all tiers** to fill in all three columns at once, "
+                "or run tiers one at a time with **Run Experiment**.")
+        return
+
+    # --- Scaling charts (x = actual input tokens) ----------------------------
+    rows = []
+    for tier, r in tier_results.items():
+        b, s = r["base"], r["spec"]
+        rows.append({
+            "Context": tier,
+            "Input tokens": int(b["prompt_tokens"]),
+            "Base TTFT (s)": round(b["ttft"], 3), "Spec TTFT (s)": round(s["ttft"], 3),
+            "Base TPOT (ms)": round(b["tpot_ms"], 2), "Spec TPOT (ms)": round(s["tpot_ms"], 2),
+            "Base E2E (s)": round(b["latency"], 2), "Spec E2E (s)": round(s["latency"], 2),
+            "Decode speedup": round(b["tpot_ms"] / max(1e-6, s["tpot_ms"]), 2),
+            "E2E speedup": round(b["latency"] / max(1e-6, s["latency"]), 2),
+            "Acceptance (%)": round(s.get("run_rate", 0), 1),
+            "Mean accept len": round(s.get("mean_accept_len", 0), 2),
+        })
+    df = pd.DataFrame(rows).sort_values("Input tokens")
+
+    if len(df) > 1:
+        chart_df = df.set_index("Input tokens")
+        ch1, ch2, ch3 = st.columns(3)
+        with ch1:
+            st.markdown("**TTFT vs input length**")
+            st.line_chart(chart_df[["Base TTFT (s)", "Spec TTFT (s)"]],
+                          x_label="Input tokens", y_label="Seconds")
+        with ch2:
+            st.markdown("**TPOT vs input length**")
+            st.line_chart(chart_df[["Base TPOT (ms)", "Spec TPOT (ms)"]],
+                          x_label="Input tokens", y_label="ms / token")
+        with ch3:
+            st.markdown("**Speedup vs input length**")
+            st.line_chart(chart_df[["Decode speedup", "E2E speedup"]],
+                          x_label="Input tokens", y_label="× faster")
+
+    st.dataframe(df, hide_index=True, use_container_width=True)
+    st.download_button("Download tier comparison (CSV)", df.to_csv(index=False),
+                       "demo2_context_scaling.csv")
+
+    # --- Answers per tier, so you can check the needle was found -------------
+    with st.expander("Model answers per tier", expanded=False):
+        ans_cols = st.columns(len(D2_TARGETS))
+        for col, tier in zip(ans_cols, D2_TARGETS):
+            with col:
+                st.markdown(f"**{tier}**")
+                r = tier_results.get(tier)
+                if not r:
+                    st.caption("—")
+                    continue
+                st.caption("Baseline")
+                st.write(r["base"]["text"] or "_(empty)_")
+                st.caption("Speculative")
+                st.write(r["spec"]["text"] or "_(empty)_")
+
+if IS_D2:
+    with d2_panel:
+        render_d2_comparison()
+    st.divider()
 
 # Export everything measured so far
 if st.session_state.results:
