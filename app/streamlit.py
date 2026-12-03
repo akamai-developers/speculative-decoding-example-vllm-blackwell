@@ -589,6 +589,55 @@ def render_advanced(s):
         st.caption("Counters are read from the speculative server's /metrics before and after each run. "
                    "Mean acceptance length = 1 + accepted ÷ steps.")
 
+def _tag(good, text):
+    """Small colored label: green when speculative is better, orange when worse."""
+    color = "green" if good else "orange"
+    return f":{color}-background[{text}]"
+
+def render_tier_compact(tier, b, s):
+    """One context tier: Baseline and Speculative side by side, one metric per row."""
+    head_l, head_r = st.columns([1, 1])
+    head_l.markdown(f"## {tier}")
+    if b:
+        head_r.caption(f"{int(b['prompt_tokens']):,} input tokens<br>{int(b['tokens'])} output tokens",
+                       unsafe_allow_html=True)
+    if not (b and s):
+        st.caption("Not run yet with these settings.")
+        return
+
+    ttft_diff = (s["ttft"] - b["ttft"]) / max(1e-6, b["ttft"]) * 100
+    decode_speedup = b["tpot_ms"] / max(1e-6, s["tpot_ms"])
+    e2e_speedup = b["latency"] / max(1e-6, s["latency"])
+
+    rows = [
+        ("TTFT", f"{b['ttft']:.3f}s", f"{s['ttft']:.3f}s",
+         _tag(ttft_diff <= 0, f"{'↑' if ttft_diff > 0 else '↓'} {abs(ttft_diff):.0f}% "
+                              f"{'slower' if ttft_diff > 0 else 'faster'}")),
+        ("TPOT (decode)", f"{b['tpot_ms']:.2f} ms", f"{s['tpot_ms']:.2f} ms",
+         _tag(decode_speedup >= 1, f"Decode speedup: {decode_speedup:.2f}×")),
+        ("End-to-End", f"{b['latency']:.2f}s", f"{s['latency']:.2f}s",
+         _tag(e2e_speedup >= 1, f"E2E speedup: {e2e_speedup:.2f}×")),
+    ]
+
+    hl, hr = st.columns(2)
+    hl.markdown("**Baseline**")
+    hr.markdown("**Speculative**")
+    for label, base_v, spec_v, tag in rows:
+        st.markdown(f"<div style='margin:0.4rem 0 -0.6rem 0; font-size:0.85rem; opacity:0.7'>{label}</div>",
+                    unsafe_allow_html=True)
+        cl, cr = st.columns(2)
+        cl.markdown(f"#### `{base_v}`")
+        cr.markdown(f"#### `{spec_v}`")
+        cr.markdown(tag)
+
+    al, ar = st.columns(2)
+    al.markdown(f"<div style='font-size:0.85rem; opacity:0.7'>Acceptance rate</div>",
+                unsafe_allow_html=True)
+    al.markdown(f"#### `{s.get('run_rate', 0):.1f}%`")
+    ar.markdown(f"<div style='font-size:0.85rem; opacity:0.7'>Mean accept length</div>",
+                unsafe_allow_html=True)
+    ar.markdown(f"#### `{s.get('mean_accept_len', 0):.2f}` / {NUM_SPEC_TOKENS + 1}")
+
 if not IS_D2:
     # Demo 1: one experiment, Baseline | Speculative.
     if base_res:
@@ -611,9 +660,7 @@ else:
             r = st.session_state.results.get(d2_key(tier, max_tokens, fixed_length)) or {}
             b, s = r.get("base"), r.get("spec")
             with col, st.container(border=True):
-                st.markdown(f"## {tier}")
-                render_baseline(b)
-                render_spec(b, s)
+                render_tier_compact(tier, b, s)
         st.divider()
 
 # Export everything measured so far
