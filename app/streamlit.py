@@ -541,172 +541,80 @@ elif not spec_res:
     spec_output_slot.markdown("_Awaiting run..._")
 
 st.divider()
-if base_res:
-    st.caption(f"Median of {base_res.get('n_runs', 1)} run(s) per server · {active_key}")
-
-metric_col1, metric_col2 = st.columns(2)
 
 def show(label, value):
     st.markdown(f"**{label}**")
     st.markdown(f"### `{value}`")
 
-with metric_col1:
+def render_baseline(b):
     st.subheader("Baseline")
     st.markdown("---")
-    if base_res:
-        show("TTFT", f"{base_res['ttft']:.3f}s")
-        show("TPOT (decode)", f"{base_res['tpot_ms']:.2f} ms/token")
-        show("End-to-End Latency", f"{base_res['latency']:.2f}s")
-        st.caption(f"{int(base_res['tokens'])} output tokens · {int(base_res['prompt_tokens']):,} input tokens")
+    if b:
+        show("TTFT", f"{b['ttft']:.3f}s")
+        show("TPOT (decode)", f"{b['tpot_ms']:.2f} ms/token")
+        show("End-to-End Latency", f"{b['latency']:.2f}s")
+        st.caption(f"{int(b['tokens'])} output tokens · {int(b['prompt_tokens']):,} input tokens")
     else:
         st.markdown("`—`")
 
-with metric_col2:
+def render_spec(b, s):
     st.subheader("Speculative")
     st.markdown("---")
-    if spec_res and base_res:
-        ttft_diff = (spec_res["ttft"] - base_res["ttft"]) / max(1e-6, base_res["ttft"]) * 100
-        show("TTFT", f"{spec_res['ttft']:.3f}s")
+    if s and b:
+        ttft_diff = (s["ttft"] - b["ttft"]) / max(1e-6, b["ttft"]) * 100
+        show("TTFT", f"{s['ttft']:.3f}s")
         (st.warning if ttft_diff > 0 else st.success)(
             f"{'↑' if ttft_diff > 0 else '↓'} {abs(ttft_diff):.0f}% {'slower' if ttft_diff > 0 else 'faster'}")
 
-        decode_speedup = base_res["tpot_ms"] / max(1e-6, spec_res["tpot_ms"])
-        show("TPOT (decode)", f"{spec_res['tpot_ms']:.2f} ms/token")
+        decode_speedup = b["tpot_ms"] / max(1e-6, s["tpot_ms"])
+        show("TPOT (decode)", f"{s['tpot_ms']:.2f} ms/token")
         (st.success if decode_speedup >= 1 else st.warning)(f"Decode speedup: {decode_speedup:.2f}×")
 
-        e2e_speedup = base_res["latency"] / max(1e-6, spec_res["latency"])
-        show("End-to-End Latency", f"{spec_res['latency']:.2f}s")
+        e2e_speedup = b["latency"] / max(1e-6, s["latency"])
+        show("End-to-End Latency", f"{s['latency']:.2f}s")
         (st.info if e2e_speedup >= 1 else st.warning)(f"End-to-end speedup: {e2e_speedup:.2f}×")
 
-        show("Draft Acceptance Rate", f"{spec_res.get('run_rate', 0):.1f}%")
-        show("Mean Acceptance Length", f"{spec_res.get('mean_accept_len', 0):.2f} (max {NUM_SPEC_TOKENS + 1})")
-        st.caption(f"{int(spec_res['tokens'])} output tokens")
+        show("Draft Acceptance Rate", f"{s.get('run_rate', 0):.1f}%")
+        show("Mean Acceptance Length", f"{s.get('mean_accept_len', 0):.2f} (max {NUM_SPEC_TOKENS + 1})")
+        st.caption(f"{int(s['tokens'])} output tokens")
     else:
         st.markdown("`—`")
 
-if spec_res:
+def render_advanced(s):
     with st.expander("▼ Advanced Speculative Metrics"):
         c1, c2, c3 = st.columns(3)
-        c1.metric("Accepted Draft Tokens", f"{int(spec_res.get('run_accepted', 0)):,}")
-        c2.metric("Proposed Draft Tokens", f"{int(spec_res.get('run_drafted', 0)):,}")
-        c3.metric("Verification Steps", f"{int(spec_res.get('run_steps', 0)):,}")
+        c1.metric("Accepted Draft Tokens", f"{int(s.get('run_accepted', 0)):,}")
+        c2.metric("Proposed Draft Tokens", f"{int(s.get('run_drafted', 0)):,}")
+        c3.metric("Verification Steps", f"{int(s.get('run_steps', 0)):,}")
         st.caption("Counters are read from the speculative server's /metrics before and after each run. "
                    "Mean acceptance length = 1 + accepted ÷ steps.")
 
-# ==============================================================================
-# DEMO 2: ALL CONTEXT TIERS SIDE BY SIDE
-# ==============================================================================
-
-def _pct_delta(spec_v, base_v):
-    """Spec vs baseline change as a signed % string (for st.metric deltas)."""
-    if not base_v:
-        return None
-    return f"{(spec_v - base_v) / base_v * 100:+.0f}% vs base"
-
-def render_d2_comparison():
-    st.markdown("### Context Scaling: all tiers side by side")
-    st.caption(f"Output tokens = {max_tokens}{' (fixed length)' if fixed_length else ''} · "
-               f"median of up to {repeats} run(s) per server. Green = speculative is better.")
-
-    tier_results = {}
-    for tier in D2_TARGETS:
-        r = st.session_state.results.get(d2_key(tier, max_tokens, fixed_length))
-        if r and r.get("base") and r.get("spec"):
-            tier_results[tier] = r
-
-    # --- One column per tier -------------------------------------------------
-    cols = st.columns(len(D2_TARGETS))
-    for col, tier in zip(cols, D2_TARGETS):
-        with col, st.container(border=True):
-            st.markdown(f"#### {tier}{'  ◀ selected' if tier == context_tier else ''}")
-            r = tier_results.get(tier)
-            if not r:
-                st.caption("Not run yet with these settings.")
-                continue
-            b, s = r["base"], r["spec"]
-            st.caption(f"{int(b['prompt_tokens']):,} input tokens · "
-                       f"{int(s['tokens'])} output tokens")
-
-            st.metric("TTFT (spec)", f"{s['ttft']:.3f}s",
-                      _pct_delta(s["ttft"], b["ttft"]), delta_color="inverse",
-                      help=f"Baseline: {b['ttft']:.3f}s")
-            st.metric("TPOT (spec)", f"{s['tpot_ms']:.2f} ms",
-                      _pct_delta(s["tpot_ms"], b["tpot_ms"]), delta_color="inverse",
-                      help=f"Baseline: {b['tpot_ms']:.2f} ms")
-            st.metric("End-to-end (spec)", f"{s['latency']:.2f}s",
-                      _pct_delta(s["latency"], b["latency"]), delta_color="inverse",
-                      help=f"Baseline: {b['latency']:.2f}s")
-
-            m1, m2 = st.columns(2)
-            m1.metric("Decode speedup", f"{b['tpot_ms'] / max(1e-6, s['tpot_ms']):.2f}×")
-            m2.metric("E2E speedup", f"{b['latency'] / max(1e-6, s['latency']):.2f}×")
-            m3, m4 = st.columns(2)
-            m3.metric("Acceptance", f"{s.get('run_rate', 0):.1f}%")
-            m4.metric("Accept len", f"{s.get('mean_accept_len', 0):.2f}")
-            st.caption(f"Baseline: TTFT {b['ttft']:.3f}s · TPOT {b['tpot_ms']:.2f} ms · "
-                       f"E2E {b['latency']:.2f}s")
-
-    if not tier_results:
-        st.info("Click **Run all tiers** to fill in all three columns at once, "
-                "or run tiers one at a time with **Run Experiment**.")
-        return
-
-    # --- Scaling charts (x = actual input tokens) ----------------------------
-    rows = []
-    for tier, r in tier_results.items():
-        b, s = r["base"], r["spec"]
-        rows.append({
-            "Context": tier,
-            "Input tokens": int(b["prompt_tokens"]),
-            "Base TTFT (s)": round(b["ttft"], 3), "Spec TTFT (s)": round(s["ttft"], 3),
-            "Base TPOT (ms)": round(b["tpot_ms"], 2), "Spec TPOT (ms)": round(s["tpot_ms"], 2),
-            "Base E2E (s)": round(b["latency"], 2), "Spec E2E (s)": round(s["latency"], 2),
-            "Decode speedup": round(b["tpot_ms"] / max(1e-6, s["tpot_ms"]), 2),
-            "E2E speedup": round(b["latency"] / max(1e-6, s["latency"]), 2),
-            "Acceptance (%)": round(s.get("run_rate", 0), 1),
-            "Mean accept len": round(s.get("mean_accept_len", 0), 2),
-        })
-    df = pd.DataFrame(rows).sort_values("Input tokens")
-
-    if len(df) > 1:
-        chart_df = df.set_index("Input tokens")
-        ch1, ch2, ch3 = st.columns(3)
-        with ch1:
-            st.markdown("**TTFT vs input length**")
-            st.line_chart(chart_df[["Base TTFT (s)", "Spec TTFT (s)"]],
-                          x_label="Input tokens", y_label="Seconds")
-        with ch2:
-            st.markdown("**TPOT vs input length**")
-            st.line_chart(chart_df[["Base TPOT (ms)", "Spec TPOT (ms)"]],
-                          x_label="Input tokens", y_label="ms / token")
-        with ch3:
-            st.markdown("**Speedup vs input length**")
-            st.line_chart(chart_df[["Decode speedup", "E2E speedup"]],
-                          x_label="Input tokens", y_label="× faster")
-
-    st.dataframe(df, hide_index=True, use_container_width=True)
-    st.download_button("Download tier comparison (CSV)", df.to_csv(index=False),
-                       "demo2_context_scaling.csv")
-
-    # --- Answers per tier, so you can check the needle was found -------------
-    with st.expander("Model answers per tier", expanded=False):
-        ans_cols = st.columns(len(D2_TARGETS))
-        for col, tier in zip(ans_cols, D2_TARGETS):
-            with col:
-                st.markdown(f"**{tier}**")
-                r = tier_results.get(tier)
-                if not r:
-                    st.caption("—")
-                    continue
-                st.caption("Baseline")
-                st.write(r["base"]["text"] or "_(empty)_")
-                st.caption("Speculative")
-                st.write(r["spec"]["text"] or "_(empty)_")
-
-if IS_D2:
+if not IS_D2:
+    # Demo 1: one experiment, Baseline | Speculative.
+    if base_res:
+        st.caption(f"Median of {base_res.get('n_runs', 1)} run(s) per server · {active_key}")
+    metric_col1, metric_col2 = st.columns(2)
+    with metric_col1:
+        render_baseline(base_res)
+    with metric_col2:
+        render_spec(base_res, spec_res)
+    if spec_res:
+        render_advanced(spec_res)
+else:
+    # Demo 2: every context tier on one page, each with Baseline then Speculative underneath.
     with d2_panel:
-        render_d2_comparison()
-    st.divider()
+        st.markdown("### All context tiers")
+        st.caption(f"Output tokens = {max_tokens}{' (fixed length)' if fixed_length else ''} · "
+                   f"median of {repeats} run(s) per server")
+        tier_cols = st.columns(len(D2_TARGETS))
+        for col, tier in zip(tier_cols, D2_TARGETS):
+            r = st.session_state.results.get(d2_key(tier, max_tokens, fixed_length)) or {}
+            b, s = r.get("base"), r.get("spec")
+            with col, st.container(border=True):
+                st.markdown(f"## {tier}")
+                render_baseline(b)
+                render_spec(b, s)
+        st.divider()
 
 # Export everything measured so far
 if st.session_state.results:
